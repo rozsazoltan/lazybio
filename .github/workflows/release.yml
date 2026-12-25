@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Calculate next CalVer
+        shell: pwsh
+        run: |
+          $prefix = [DateTime]::UtcNow.ToString('yyyy.M', [CultureInfo]::InvariantCulture)
+          $tags = git tag --list "v$prefix.*"
+          if ($LASTEXITCODE) { throw 'Cannot list release tags' }
+          $next = 0
+          foreach ($tag in $tags) {
+            if ($tag -cmatch '^v\d{4}\.\d{1,2}\.(0|[1-9]\d*)$') {
+              $next = [Math]::Max($next, [int]$Matches[1] + 1)
+            }
+          }
+          "LAZYBIO_RELEASE_VERSION=$prefix.$next" >> $env:GITHUB_ENV
+
+      - name: Test and build Windows x64 executable
+        shell: pwsh
+        run: |
+          cargo +stable test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = & .\target\release\lazybio.exe --version
+          if ($LASTEXITCODE -or $version -ne "lazybio $env:LAZYBIO_RELEASE_VERSION") {
+            throw "Unexpected executable version: $version"
+          }
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:LAZYBIO_RELEASE_VERSION"
+          # Reserve the tag on the tested commit. Never reuse a conflicting tag.
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" --silent `
+            -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release create $tag target/release/lazybio.exe `
+            --repo "$env:GITHUB_REPOSITORY" --verify-tag `
+            --title "lazybio $tag" --generate-notes
