@@ -32,4 +32,4 @@ Names stay in `%LOCALAPPDATA%\lazybio\labels.json`, not on the reader. Windows h
 
 ## License and acknowledgements
 
-[AGPL-3.0-or-later](LICENSE). Built with [Ratatui](https://ratatui.rs/) and [Crossterm](https://github.com/crossterm-rs/crossterm). The original source retains its [MIT notice](NOTICE).
+lazybio is licensed under [AGPL-3.0-or-later](LICENSE). Built with [Ratatui](https://ratatui.rs/) and [Crossterm](https://github.com/crossterm-rs/crossterm).
