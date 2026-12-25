@@ -2,6 +2,10 @@
 
 Keyboard-first terminal interface for Windows fingerprint enrollment management, built in Rust with Ratatui and Crossterm. Uses the native Windows Biometric Framework (WinBio) system pool. No Python, vendor management software, third-party fingerprint driver, raw fingerprint capture, database editor, or cloud service.
 
+## License
+
+lazybio is licensed under the [GNU Affero General Public License](LICENSE), version 3 or any later version. The [original MIT notice](NOTICE) applies to the imported source snapshot.
+
 ## Requirements
 
 - Windows 10/11 with a functioning Windows Biometric Framework-compatible fingerprint driver.
