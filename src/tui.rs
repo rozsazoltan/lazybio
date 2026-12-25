@@ -123,13 +123,67 @@ fn prompt(screen: &mut Screen, app: &App, title: &str, help: &str, initial: &str
     }
 }
 
-fn show_help(screen: &mut Screen, app: &App) -> Result<()> {
+fn notice(screen: &mut Screen, app: &App, title: &str, body: &str) -> Result<()> {
     loop {
-        screen.draw(|frame| draw(frame,app,Some((" Help ","Tab / h / l   Switch panel\nUp / Down / j / k   Move\nt   Identify until first current-account match\nShift+T   Identify continuously until Esc or Ctrl+C\na   Enroll in an unused subtype\ne   Edit local label only\nd   Delete selected subtype (confirmation required)\nr   Reload from Windows\nq / Esc   Quit\n\nAPI may not expose every physical template.\nPress Enter or Esc to close."))))?;
+        screen.draw(|frame| draw(frame,app,Some((title,body))))?;
         if let Event::Key(key)=event::read()? {
-            if key.kind != KeyEventKind::Release { return Ok(()); }
+            if key.kind != KeyEventKind::Release && matches!(key.code,KeyCode::Enter | KeyCode::Esc) { return Ok(()); }
         }
     }
+}
+
+fn add_fingerprint(screen: &mut Screen, app: &mut App, backend: &dyn Backend) -> Result<()> {
+    let unit = app.reader().ok_or_else(|| anyhow::anyhow!("Select a reader first."))?.unit.clone();
+    app.refresh(backend);
+    let reader = app.reader().filter(|r| r.unit == unit)
+        .ok_or_else(|| anyhow::anyhow!("Reader changed. Select the reader and try again."))?;
+    ensure!(!unit.instance.is_empty(), "This reader cannot store local names.");
+    let existing = reader.slots.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?.clone();
+    let slot = bio::ENROLLABLE.into_iter().find(|s| !existing.contains(s))
+        .ok_or_else(|| anyhow::anyhow!("No free fingerprint slots on this reader."))?;
+    let Some(input) = prompt(screen,app," Add fingerprint ","Enter a unique name for this fingerprint.","")? else { return Ok(()); };
+    let name = input.trim();
+    ensure!(!name.is_empty(), "Enter a fingerprint name.");
+    let folded = name.to_lowercase();
+    ensure!(!existing.iter().any(|&s| app.labels.name(&unit,s).to_lowercase() == folded),
+        "That name is already in use on this reader.");
+
+    #[cfg(windows)]
+    let outcome = if !app.demo {
+        screen.draw(|frame| draw(frame,app,Some((" Enrolling ","Use the fingerprint console. Press Esc there to stop."))))?;
+        crate::capture::run(&["enroll",&unit.id.to_string(),&slot.to_string()])
+    } else {
+        run_busy(screen,app," Enrolling ",|control| backend.enroll(&unit,slot,control))
+    };
+    #[cfg(not(windows))]
+    let outcome = run_busy(screen,app," Enrolling ",|control| backend.enroll(&unit,slot,control));
+
+    app.refresh(backend);
+    if matches!(outcome?, Enrollment::Existing) {
+        anyhow::bail!("Windows already knows this fingerprint. No new entry was created. Press t to identify it.");
+    }
+    let mut retries = 0;
+    let saved = loop {
+        let reader = app.readers.iter().find(|r| r.unit == unit)
+            .ok_or_else(|| anyhow::anyhow!("Enrollment reported success, but the reader is unavailable. Press r to refresh."))?;
+        let slots = reader.slots.as_ref().map_err(|error| anyhow::anyhow!("Cannot verify enrollment: {error}"))?;
+        // Some readers expose a device-specific subtype instead of the requested one.
+        let mut added = slots.iter().copied().filter(|s| !existing.contains(s));
+        if slots.contains(&slot) { break slot; }
+        if let Some(actual) = added.next() {
+            ensure!(added.next().is_none(), "Multiple new entries found. Use t to identify the new finger, then e to name it.");
+            break actual;
+        }
+        ensure!(retries < 3, "Windows reported success but listed no new fingerprint. Press r to refresh or t to identify it.");
+        retries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.refresh(backend);
+    };
+    app.select_match(unit.id,saved);
+    app.labels.set(&unit,saved,name)
+        .map_err(|error| anyhow::anyhow!("Fingerprint saved, but naming failed: {error:#}. Press e to retry."))?;
+    app.status = format!("Added {name}.");
+    Ok(())
 }
 
 fn run_busy<T, F>(screen: &mut Screen, app: &App, title: &str, job: F) -> Result<T>
@@ -141,7 +195,17 @@ where T: Send, F: FnOnce(&bio::Control) -> Result<T> + Send {
     })
 }
 
-fn identify_once(screen: &mut Screen, app: &App, backend: &dyn Backend, title: &str, last: Option<&str>) -> Result<Identification> {
+fn identify(screen: &mut Screen, app: &App, backend: &dyn Backend, continuous: bool, last: Option<&str>) -> Result<Identification> {
+    let title = if continuous { " Identify continuously " } else { " Identify " };
+    #[cfg(windows)]
+    if !app.demo {
+        screen.draw(|frame| draw(frame,app,Some((title,"Use the fingerprint console. Press Esc there to stop."))))?;
+        let args: &[&str] = if continuous { &["identify","--repeat"] } else { &["identify"] };
+        return match crate::capture::run(args)? {
+            Some((unit,slot)) => Ok(Identification::Matched {unit,slot}),
+            None => anyhow::bail!("Operation cancelled"),
+        };
+    }
     worker::run(|control| backend.identify(control), |message| {
         let body = match last {
             Some(result) => format!("Last result: {result}\n\n{message}\n\nEsc or Ctrl+C requests cancellation."),
@@ -168,20 +232,21 @@ pub fn run(backend: &dyn Backend, mut app: App) -> Result<()> {
             KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
             KeyCode::Char('r') | KeyCode::F(5) => app.refresh(backend),
-            KeyCode::Char('?') => show_help(screen,&app)?,
+            KeyCode::Char('?') => notice(screen,&app," Help ","Tab / h / l   Switch panel\nUp / Down / j / k   Move\nt   Identify until first current-account match\nShift+T   Identify continuously until Esc or Ctrl+C\na   Name and enroll a new fingerprint\ne   Edit local label only\nd   Delete selected subtype (confirmation required)\nr   Reload from Windows\nq / Esc   Quit\n\nAPI may not expose every physical template.\nPress Enter or Esc to close.")?,
             KeyCode::Char('t') | KeyCode::Char('T') => {
                 let continuous = key.code == KeyCode::Char('T');
                 let mut last = None;
                 loop {
-                    match identify_once(screen, &app, backend, if continuous { " Identify continuously " } else { " Identify " }, last.as_deref()) {
+                    match identify(screen, &app, backend, continuous, last.as_deref()) {
                         Ok(Identification::Matched {unit,slot}) => {
                             app.refresh(backend);
                             app.select_match(unit,slot);
                             let name = app.readers.iter().find(|r| r.unit.id == unit)
                                 .map(|r| app.labels.name(&r.unit,slot)).unwrap_or_else(|| format!("Slot {slot}"));
-                            last = Some(format!("MATCH: {name} · reader {unit}, subtype {slot} (0x{slot:02X})"));
+                            let prefix = if continuous && !app.demo { "Stopped. Last match" } else { "MATCH" };
+                            last = Some(format!("{prefix}: {name} · reader {unit}, subtype {slot} (0x{slot:02X})"));
                             app.status = last.clone().unwrap();
-                            if !continuous { break; }
+                            if !continuous || !app.demo { break; }
                         }
                         Ok(Identification::NoMatch) => {
                             last = Some("NO MATCH: not recognized by WinBio".into());
@@ -205,29 +270,9 @@ pub fn run(backend: &dyn Backend, mut app: App) -> Result<()> {
                 }
             }
             KeyCode::Char('a') => {
-                let Some(reader) = app.reader() else { app.status="Select a reader first.".into(); continue; };
-                let unit=reader.unit.clone();
-                let Ok(existing)=&reader.slots else { app.status="Reader list unavailable; refresh first.".into(); continue; };
-                let options: Vec<u8> = bio::ENROLLABLE.into_iter().filter(|s| !existing.contains(s)).collect();
-                if options.is_empty() { app.status="No free standard finger subtypes.".into(); continue; }
-                let choices = options.iter().map(|s| format!("{s}:{}",bio::slot_name(*s))).collect::<Vec<_>>().join(" · ");
-                let help = format!("Choose an unused subtype. ANSI names are hints.\n{choices}");
-                if let Some(value) = prompt(screen,&app," Enroll fingerprint ",&help,&options[0].to_string())? {
-                    match bio::parse_slot(value.trim()) {
-                        Ok(slot) if options.contains(&slot) => {
-                            let outcome = run_busy(screen,&app," Enrolling ",|control| backend.enroll(&unit,slot,control));
-                            app.refresh(backend); app.select_match(unit.id,slot);
-                            app.status = match outcome {
-                                Ok(Enrollment::Created) => match app.labels.remove(&unit,slot) {
-                                    Ok(()) => format!("Enrolled subtype {slot}. Press e to label it."),
-                                    Err(e) => format!("Enrollment saved, old label cleanup failed: {e:#}"),
-                                },
-                                Ok(Enrollment::Existing) => "Windows reported an existing template; refreshed list.".into(),
-                                Err(error) => format!("{error:#}"),
-                            };
-                        }
-                        _ => app.status="Invalid or already occupied subtype.".into(),
-                    }
+                if let Err(error) = add_fingerprint(screen,&mut app,backend) {
+                    app.status = format!("{error:#}");
+                    notice(screen,&app," Add fingerprint ",&format!("{}\n\nPress Enter or Esc to close.",app.status))?;
                 }
             }
             KeyCode::Char('e') => {

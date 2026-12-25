@@ -1,5 +1,7 @@
 mod app;
 mod bio;
+#[cfg(windows)]
+mod capture;
 mod labels;
 mod tui;
 mod worker;
@@ -22,6 +24,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Capture {
+        directory: std::path::PathBuf,
+        #[command(subcommand)]
+        action: capture::Action,
+    },
     /// List current-account enrolled fingerprint subtypes.
     List,
     /// List Windows system-pool fingerprint readers.
@@ -89,9 +98,14 @@ impl Drop for RawMode { fn drop(&mut self) { let _=crossterm::terminal::disable_
 
 fn run_capture<T,F>(job:F)->Result<T>
 where T:Send,F:FnOnce(&bio::Control)->Result<T>+Send {
-    let mut last=String::new();
     let _raw=RawMode::new()?;
-    worker::run(job,|message| {
+    capture_raw(job).map(|(value,_)| value)
+}
+
+fn capture_raw<T,F>(job:F)->Result<(T,bool)>
+where T:Send,F:FnOnce(&bio::Control)->Result<T>+Send {
+    let mut last=String::new();
+    worker::run_with_cancel(job,|message| {
         if message != last {
             print!("{message}\r\n"); io::stdout().flush()?; last=message.to_string();
         }
@@ -99,23 +113,33 @@ where T:Send,F:FnOnce(&bio::Control)->Result<T>+Send {
     })
 }
 
-fn test(backend:&dyn Backend,labels:&Labels,repeat:bool)->Result<()> {
+fn test(backend:&dyn Backend,labels:&Labels,repeat:bool,until_match:bool)->Result<Option<(u32,u8)>> {
+    let mut matched = None;
     loop {
-        match run_capture(|control| backend.identify(control)) {
-            Ok(Identification::Matched{unit,slot}) => {
+        let raw=RawMode::new()?;
+        let result = capture_raw(|control| backend.identify(control));
+        drop(raw);
+        let (outcome, stopped) = match result {
+            Ok(value) => value,
+            Err(e) if format!("{e:#}").contains("Operation cancelled") => {
+                println!("Cancelled.");
+                return Ok(matched);
+            }
+            Err(e) => return Err(e),
+        };
+        match outcome {
+            Identification::Matched{unit,slot} => {
                 let name=find_unit(backend,unit).ok().map(|u| labels.name(&u,slot)).unwrap_or_else(||format!("Slot {slot}"));
                 println!("MATCH: {name} | reader {unit} | subtype {slot} (0x{slot:02X})");
+                matched = Some((unit,slot));
             }
-            Ok(Identification::NoMatch) => println!("NO MATCH"),
-            Ok(Identification::BadCapture(code))=>println!("BAD CAPTURE: {} ({code})",bio::reject_hint(code)),
-            Ok(Identification::OtherAccount)=>println!("MATCH: not this Windows account"),
-            Err(e) => {
-                if format!("{e:#}").contains("Operation cancelled") { println!("Cancelled."); return Ok(()); }
-                return Err(e);
-            }
+            Identification::NoMatch => println!("NO MATCH"),
+            Identification::BadCapture(code)=>println!("BAD CAPTURE: {} ({code})",bio::reject_hint(code)),
+            Identification::OtherAccount=>println!("MATCH: not this Windows account"),
         }
-        if !repeat { return Ok(()); }
+        if stopped || (!repeat && (!until_match || matched.is_some())) { return Ok(matched); }
         println!("Lift your finger, then touch again. Esc cancels.");
+        let _raw=RawMode::new()?;
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
@@ -130,11 +154,13 @@ fn main_result()->Result<()> {
     }
     let mut labels=Labels::open(cli.demo)?;
     match cli.command {
+        #[cfg(windows)]
+        Some(Command::Capture{directory,action}) => capture::serve(&directory,action,backend.as_ref(),&labels),
         None if !io::stdin().is_terminal() || !io::stdout().is_terminal() => list(backend.as_ref(), &labels),
         None => tui::run(backend.as_ref(),app::App::new(labels,cli.demo)),
         Some(Command::List)=>list(backend.as_ref(),&labels),
         Some(Command::Readers)=>unreachable!(),
-        Some(Command::Test{repeat})=>test(backend.as_ref(),&labels,repeat),
+        Some(Command::Test{repeat})=>test(backend.as_ref(),&labels,repeat,false).map(|_| ()),
         Some(Command::Enroll{unit,slot})=>{
             bio::validate_enroll(slot)?;
             let reader=find_unit(backend.as_ref(),unit)?;

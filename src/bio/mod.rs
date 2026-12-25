@@ -34,7 +34,7 @@ pub enum Identification {
     OtherAccount,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Enrollment {
     Created,
     Existing,

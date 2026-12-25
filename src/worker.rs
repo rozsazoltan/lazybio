@@ -11,6 +11,12 @@ pub fn cancel_key(key: crossterm::event::KeyEvent) -> bool {
 // UI remains responsive while the native synchronous WinBio operation runs.
 pub fn run<T, F, R>(job: F, mut render: R) -> Result<T>
 where T: Send, F: FnOnce(&Control) -> Result<T> + Send, R: FnMut(&str) -> Result<()> {
+    run_with_cancel(job, &mut render).map(|(value, _)| value)
+}
+
+// A completed capture can race with Esc. Preserve the result and stop any repeat loop.
+pub fn run_with_cancel<T, F, R>(job: F, mut render: R) -> Result<(T, bool)>
+where T: Send, F: FnOnce(&Control) -> Result<T> + Send, R: FnMut(&str) -> Result<()> {
     let (progress_tx, progress_rx) = mpsc::channel();
     let control = Control::new(progress_tx);
     let cloned = control.clone();
@@ -22,7 +28,7 @@ where T: Send, F: FnOnce(&Control) -> Result<T> + Send, R: FnMut(&str) -> Result
             loop {
                 while let Ok(progress) = progress_rx.try_recv() { message = progress; }
                 match result_rx.try_recv() {
-                    Ok(value) => return value,
+                    Ok(value) => return value.map(|outcome| (outcome, control.cancelled())),
                     Err(mpsc::TryRecvError::Disconnected) => return Err(anyhow!("Biometric worker stopped")),
                     Err(mpsc::TryRecvError::Empty) => (),
                 }

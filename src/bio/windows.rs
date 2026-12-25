@@ -89,6 +89,7 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn SetForegroundWindow(window: Handle) -> i32;
+    fn IsWindowVisible(window: Handle) -> i32;
 }
 
 fn status(hr: HResult, operation: &str) -> Result<()> {
@@ -103,6 +104,11 @@ fn status(hr: HResult, operation: &str) -> Result<()> {
         0x80098001 => "Unsupported biometric factor",
         0x80098007 => "Enrollment already in progress",
         0x80098010 => "Device busy",
+        0x80098018 => "Fingerprint database full",
+        0x80098019 => "Fingerprint database locked",
+        0x8009801C | 0x8009802B => "Fingerprint already enrolled; try a different finger",
+        0x8009801E => "Windows could not save the fingerprint",
+        0x8009804B => "Reader rejected the fingerprint subtype",
         0x80098034 => "Sensor unavailable",
         _ => "Windows Biometric Framework error",
     };
@@ -138,7 +144,13 @@ fn current_identity() -> Result<Identity> {
 
 fn focus_console() {
     // Microsoft recommends normal foreground focus for console apps, not WinBioAcquireFocus.
-    unsafe { let hwnd = GetConsoleWindow(); if !hwnd.is_null() { SetForegroundWindow(hwnd); } }
+    // ConPTY returns a message-only surrogate, not the visible terminal window.
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+            SetForegroundWindow(hwnd);
+        }
+    }
 }
 
 fn wide_text(value: &[u16]) -> String {
