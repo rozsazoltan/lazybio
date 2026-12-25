@@ -95,7 +95,7 @@ fn draw(frame: &mut Frame<'_>, app: &App, modal: Option<(&str, &str)>) {
             .block(bordered(" Enrollments ", true)).wrap(Wrap { trim: true }), columns[1]),
     }
     frame.render_widget(Paragraph::new(app.status.as_str()).block(bordered(" Status ", false)).wrap(Wrap { trim: true }), sections[2]);
-    frame.render_widget(Paragraph::new(" Tab focus   ↑↓/jk move   t test   a add   e rename\n d delete    r refresh    ? help   q quit").style(Style::default().fg(Color::Gray)), sections[3]);
+    frame.render_widget(Paragraph::new(" Tab focus   ↑↓/jk move   t identify   T continuous   a add   e rename\n d delete    r refresh    ? help   q quit").style(Style::default().fg(Color::Gray)), sections[3]);
     if let Some((title, body)) = modal {
         let w = area.width.saturating_sub(4).min(76);
         let h = area.height.saturating_sub(2).min(15);
@@ -125,7 +125,7 @@ fn prompt(screen: &mut Screen, app: &App, title: &str, help: &str, initial: &str
 
 fn show_help(screen: &mut Screen, app: &App) -> Result<()> {
     loop {
-        screen.draw(|frame| draw(frame,app,Some((" Help ","Tab / h / l   Switch panel\nUp / Down / j / k   Move\nt   Identify a fingerprint using WinBioIdentify\na   Enroll in an unused subtype\ne   Edit local label only\nd   Delete selected subtype (confirmation required)\nr   Reload from Windows\nq / Esc   Quit\n\nAPI may not expose every physical template.\nPress Enter or Esc to close."))))?;
+        screen.draw(|frame| draw(frame,app,Some((" Help ","Tab / h / l   Switch panel\nUp / Down / j / k   Move\nt   Identify until first current-account match\nShift+T   Identify continuously until Esc or Ctrl+C\na   Enroll in an unused subtype\ne   Edit local label only\nd   Delete selected subtype (confirmation required)\nr   Reload from Windows\nq / Esc   Quit\n\nAPI may not expose every physical template.\nPress Enter or Esc to close."))))?;
         if let Event::Key(key)=event::read()? {
             if key.kind != KeyEventKind::Release { return Ok(()); }
         }
@@ -136,6 +136,17 @@ fn run_busy<T, F>(screen: &mut Screen, app: &App, title: &str, job: F) -> Result
 where T: Send, F: FnOnce(&bio::Control) -> Result<T> + Send {
     worker::run(job, |message| {
         let body = format!("{message}\n\nEsc or Ctrl+C requests cancellation.");
+        screen.draw(|frame| draw(frame,app,Some((title,&body))))?;
+        Ok(())
+    })
+}
+
+fn identify_once(screen: &mut Screen, app: &App, backend: &dyn Backend, title: &str, last: Option<&str>) -> Result<Identification> {
+    worker::run(|control| backend.identify(control), |message| {
+        let body = match last {
+            Some(result) => format!("Last result: {result}\n\n{message}\n\nEsc or Ctrl+C requests cancellation."),
+            None => format!("{message}\n\nEsc or Ctrl+C requests cancellation."),
+        };
         screen.draw(|frame| draw(frame,app,Some((title,&body))))?;
         Ok(())
     })
@@ -158,19 +169,40 @@ pub fn run(backend: &dyn Backend, mut app: App) -> Result<()> {
             KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
             KeyCode::Char('r') | KeyCode::F(5) => app.refresh(backend),
             KeyCode::Char('?') => show_help(screen,&app)?,
-            KeyCode::Char('t') => {
-                app.status = match run_busy(screen,&app," Identify ",|control| backend.identify(control)) {
-                    Ok(Identification::Matched {unit,slot}) => {
-                        app.refresh(backend);
-                        app.select_match(unit,slot);
-                        let name = app.readers.iter().find(|r| r.unit.id == unit).map(|r| app.labels.name(&r.unit,slot)).unwrap_or_else(|| format!("Slot {slot}"));
-                        format!("MATCH: {name} · reader {unit}, subtype {slot} (0x{slot:02X})")
+            KeyCode::Char('t') | KeyCode::Char('T') => {
+                let continuous = key.code == KeyCode::Char('T');
+                let mut last = None;
+                loop {
+                    match identify_once(screen, &app, backend, if continuous { " Identify continuously " } else { " Identify " }, last.as_deref()) {
+                        Ok(Identification::Matched {unit,slot}) => {
+                            app.refresh(backend);
+                            app.select_match(unit,slot);
+                            let name = app.readers.iter().find(|r| r.unit.id == unit)
+                                .map(|r| app.labels.name(&r.unit,slot)).unwrap_or_else(|| format!("Slot {slot}"));
+                            last = Some(format!("MATCH: {name} · reader {unit}, subtype {slot} (0x{slot:02X})"));
+                            app.status = last.clone().unwrap();
+                            if !continuous { break; }
+                        }
+                        Ok(Identification::NoMatch) => {
+                            last = Some("NO MATCH: not recognized by WinBio".into());
+                            app.status = last.clone().unwrap();
+                        }
+                        Ok(Identification::BadCapture(code)) => {
+                            last = Some(format!("BAD CAPTURE: {} ({code})",bio::reject_hint(code)));
+                            app.status = last.clone().unwrap();
+                        }
+                        Ok(Identification::OtherAccount) => {
+                            last = Some("MATCH: not this Windows account. No identity data displayed.".into());
+                            app.status = last.clone().unwrap();
+                        }
+                        Err(error) => {
+                            app.status = if format!("{error:#}").contains("Operation cancelled") {
+                                "Identification cancelled.".into()
+                            } else { format!("{error:#}") };
+                            break;
+                        }
                     }
-                    Ok(Identification::NoMatch) => "NO MATCH: not recognized by WinBio".into(),
-                    Ok(Identification::BadCapture(code)) => format!("BAD CAPTURE: {} ({code}). Press t to retry.",bio::reject_hint(code)),
-                    Ok(Identification::OtherAccount) => "MATCH: not this Windows account. No identity data displayed.".into(),
-                    Err(error) => format!("{error:#}"),
-                };
+                }
             }
             KeyCode::Char('a') => {
                 let Some(reader) = app.reader() else { app.status="Select a reader first.".into(); continue; };

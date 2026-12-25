@@ -39,7 +39,8 @@ Running without a subcommand opens the TUI and lists the readers and enrolled su
 
 - `Tab`, `h` / `l`: switch between readers and fingerprints.
 - Arrow keys or `j` / `k`: navigate.
-- `t`: identify a fingerprint. Touch a sensor; the matched reader and subtype are highlighted and its local label is shown.
+- `t`: keep trying until the first match for your account.
+- `Shift+T`: test repeatedly. Lift your finger between touches. Press `Esc` to stop.
 - `a`: enroll a fingerprint in an available ANSI subtype. Move/lift the finger between captures until Windows accepts it.
 - `e`: edit/reset the selected subtype's local label.
 - `d`: delete the selected Windows enrollment. Requires typing `DELETE`.
@@ -47,6 +48,8 @@ Running without a subcommand opens the TUI and lists the readers and enrolled su
 - `?`: help.
 - `Esc` / `Ctrl+C`: request cancellation during capture.
 - `q` / `Esc`: leave the TUI when not capturing.
+
+Both test modes work from either panel. A match selects the reader and fingerprint. Unnamed fingerprints appear as `Slot <number>`. After testing, press `e` to give the selected fingerprint a local name.
 
 Example (illustration; actual reader names and subtypes come from Windows):
 
@@ -58,7 +61,7 @@ Example (illustration; actual reader names and subtypes come from Windows):
  │                        │ │   8  Slot 8          [0x08]       │
  └────────────────────────┘ └───────────────────────────────────┘
  MATCH: Left thumb · reader 1, subtype 6 (0x06)
- Tab focus   ↑↓/jk move   t test   a add   e rename
+ Tab focus   ↑↓/jk move   t identify   T continuous   a add   e rename
  d delete    r refresh    ? help   q quit
 ```
 
