@@ -13,7 +13,7 @@ use labels::Labels;
 use std::io::{self, IsTerminal, Write};
 
 #[derive(Parser)]
-#[command(name = "lazybio", version, about = "Keyboard-first Windows fingerprint manager")]
+#[command(name = "lazybio", version = option_env!("LAZYBIO_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")), about = "Keyboard-first Windows fingerprint manager")]
 struct Cli {
     /// Use a virtual reader. Never accesses hardware or writes real labels.
     #[arg(long, global = true)]

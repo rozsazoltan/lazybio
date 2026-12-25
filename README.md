@@ -12,21 +12,22 @@ Touch your fingerprint reader to see which saved fingerprint Windows recognizes.
 > This is a **demo project**. No maintenance or support is planned.
 > Outside demo mode, adding or deleting a fingerprint changes your Windows sign-in options. Keep your PIN or password available.
 
-## Get started
+## Install
 
-With [Rust](https://rustup.rs/) installed, try the simulated reader first. It needs no hardware and saves nothing.
+On Windows x64, install the latest [release](https://github.com/rozsazoltan/lazybio/releases/latest) with [marcosnils/bin](https://github.com/marcosnils/bin):
 
 ```powershell
-cargo run -- --demo
+bin install github.com/rozsazoltan/lazybio
+lazybio --demo
 ```
 
-For a real reader, run `cargo run` on Windows 10 or 11 with a WinBio-compatible driver. Enhanced Sign-in Security (ESS) fingerprint sensors are not supported.
+Demo mode simulates a reader and saves nothing. Run `lazybio` for a real reader on Windows 10 or 11 with a WinBio-compatible driver. Enhanced Sign-in Security (ESS) fingerprint sensors are not supported.
 
 ## Usage
 
 Press `t` to identify one fingerprint or `Shift+T` to keep testing. Capture opens in a separate console. Press `Esc` there to stop.
 
-Use `a` to name and enroll a new fingerprint, `e` to rename the selected entry, or `d` to delete it after confirmation. Press `?` for shortcuts or run `cargo run -- --help` for CLI commands.
+Use `a` to name and enroll a new fingerprint, `e` to rename the selected entry, or `d` to delete it after confirmation. Press `?` for shortcuts or run `lazybio --help` for CLI commands.
 
 Names stay in `%LOCALAPPDATA%\lazybio\labels.json`, not on the reader. Windows handles fingerprint data through [WinBio](REFERENCES.md).
 
